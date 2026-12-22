@@ -61,11 +61,9 @@ charts:
   session_trend:
     title: Weekly Sessions
     query: weekly
-    type: bar
+    type: line
     x: week
     y: sessions
-    style:
-      orientation: vertical
   release_table:
     title: Releases
     query: releases_health
