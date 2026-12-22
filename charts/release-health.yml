@@ -1,0 +1,77 @@
+title: Release Health
+text: Crash rate and engagement around each release. Crash rate is the share of sessions on that app version that reported a crash. Engagement compares sessions on the title in the 14 days before and after release. Many versions have few sessions, so check the count before acting on a rate.
+notes: Reads releases, play_sessions and titles.
+variables:
+  title:
+    column: titles.title_name
+    default: Griddle Royale
+queries:
+  releases_health:
+    sql: |
+      WITH s AS (
+        SELECT * FROM play_sessions
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY session_start_at) = 1
+      ), r AS (
+        SELECT r.*, t.title_name FROM releases r JOIN titles t USING (title_id)
+        WHERE {{ filter('t.title_name', title) }}
+      )
+      SELECT r.title_name AS title, r.app_version AS version, r.released_at::date AS released,
+        r.release_type AS type,
+        COUNT(*) FILTER (WHERE s.app_version = r.app_version) AS version_sessions,
+        AVG(CASE WHEN s.crashed_flag THEN 1.0 ELSE 0 END)
+          FILTER (WHERE s.app_version = r.app_version) AS crash_rate,
+        COUNT(*) FILTER (WHERE s.session_start_at >= r.released_at - INTERVAL 14 DAY
+          AND s.session_start_at < r.released_at) AS sessions_14d_before,
+        COUNT(*) FILTER (WHERE s.session_start_at >= r.released_at
+          AND s.session_start_at < r.released_at + INTERVAL 14 DAY) AS sessions_14d_after,
+        r.qa_bug_count AS qa_bugs
+      FROM r LEFT JOIN s ON s.title_id = r.title_id
+      GROUP BY r.release_id, r.title_name, r.app_version, r.released_at, r.release_type, r.qa_bug_count
+      ORDER BY r.released_at
+    formats:
+      crash_rate: percent
+  weekly:
+    sql: |
+      WITH s AS (
+        SELECT * FROM play_sessions
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY session_start_at) = 1
+      )
+      , w AS (
+        SELECT date_trunc('week', s.session_start_at)::date AS week, COUNT(*) AS sessions,
+               AVG(CASE WHEN s.crashed_flag THEN 1.0 ELSE 0 END) AS crash_rate
+        FROM s JOIN titles t USING (title_id)
+        WHERE {{ filter('t.title_name', title) }}
+          AND s.session_start_at < TIMESTAMP '2026-08-03'
+        GROUP BY 1
+      ), spine AS (
+        SELECT CAST(UNNEST(generate_series((SELECT MIN(week) FROM w)::timestamp,
+               (SELECT MAX(week) FROM w)::timestamp, INTERVAL 7 DAY)) AS DATE) AS week
+      )
+      SELECT spine.week, COALESCE(w.sessions, 0) AS sessions, w.crash_rate
+      FROM spine LEFT JOIN w USING (week) ORDER BY 1
+    formats:
+      crash_rate: percent_whole
+charts:
+  crash_trend:
+    title: Weekly Crash Rate
+    query: weekly
+    type: line
+    x: week
+    y: crash_rate
+  session_trend:
+    title: Weekly Sessions
+    query: weekly
+    type: bar
+    x: week
+    y: sessions
+    style:
+      orientation: vertical
+  release_table:
+    title: Releases
+    query: releases_health
+    type: table
+rows:
+  - cols:
+      - crash_trend
+      - session_trend
+  - release_table

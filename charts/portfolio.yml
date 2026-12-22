@@ -1,0 +1,48 @@
+title: Portfolio Overview
+text: Monthly active players and net revenue by title, August 2025 to July 2026. Net revenue is gross less storefront fees, refunds and chargebacks. The partial month of August 2026 is left out.
+notes: Reads play_sessions, transactions and titles.
+queries:
+  mau:
+    sql: |
+      SELECT date_trunc('month', s.session_start_at)::date AS month, t.title_name AS title,
+             COUNT(DISTINCT s.player_id) AS active_players
+      FROM play_sessions s JOIN titles t USING (title_id)
+      WHERE s.session_start_at < TIMESTAMP '2026-08-01'
+      GROUP BY 1, 2 ORDER BY 1, 2
+  studio_mau:
+    sql: |
+      SELECT date_trunc('month', session_start_at)::date AS month,
+             COUNT(DISTINCT player_id) AS active_players
+      FROM play_sessions WHERE session_start_at < TIMESTAMP '2026-08-01'
+      GROUP BY 1 ORDER BY 1
+  revenue_by_title:
+    sql: |
+      SELECT t.title_name AS title,
+             SUM((CASE WHEN x.transaction_type IN ('refund', 'chargeback') THEN -1 ELSE 1 END)
+                 * (x.gross_amount_usd - x.platform_fee_usd)) AS net_revenue
+      FROM transactions x JOIN titles t USING (title_id)
+      WHERE (x.transaction_at AT TIME ZONE 'America/New_York') AT TIME ZONE 'UTC' < TIMESTAMP '2026-08-01'
+      GROUP BY 1 ORDER BY 2 DESC
+    formats:
+      net_revenue: currency_whole
+charts:
+  studio_trend:
+    title: Studio Monthly Active Players
+    query: studio_mau
+    type: line
+  revenue_bar:
+    title: Net Revenue by Title
+    query: revenue_by_title
+    type: bar
+  mau_heat:
+    title: Monthly Active Players by Title
+    query: mau
+    type: heatmap
+    x: month
+    y: title
+    color: active_players
+rows:
+  - cols:
+      - studio_trend
+      - revenue_bar
+  - mau_heat

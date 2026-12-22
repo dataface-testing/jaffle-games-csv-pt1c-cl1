@@ -1,0 +1,90 @@
+title: Revenue and Payers
+text: Net revenue (gross less storefront fees, refunds and chargebacks) by stream, August 2025 to July 2026, and how concentrated in-app purchase (IAP) revenue is. IAP means cosmetics and currency packs; season passes are counted separately. Transaction times are converted from New York time to UTC.
+notes: Reads transactions and skus.
+queries:
+  by_stream:
+    sql: |
+      WITH x AS (
+        SELECT (t.transaction_at AT TIME ZONE 'America/New_York') AT TIME ZONE 'UTC' AS at_utc,
+          CASE WHEN t.transaction_type = 'premium_purchase' OR t.sku_id IS NULL THEN 'Premium'
+               WHEN s.sku_category = 'battle_pass' THEN 'Season pass'
+               WHEN s.sku_category = 'expansion' THEN 'DLC'
+               ELSE 'IAP' END AS stream,
+          (CASE WHEN t.transaction_type IN ('refund', 'chargeback') THEN -1 ELSE 1 END)
+            * (t.gross_amount_usd - t.platform_fee_usd) AS net
+        FROM transactions t LEFT JOIN skus s USING (sku_id)
+      )
+      SELECT date_trunc('month', at_utc)::date AS month, stream, SUM(net) AS net_revenue
+      FROM x WHERE at_utc < TIMESTAMP '2026-08-01'
+      GROUP BY 1, 2 ORDER BY 1, 2
+    formats:
+      net_revenue: currency_whole
+  payers:
+    sql: |
+      WITH p AS (
+        SELECT t.player_id,
+          SUM((CASE WHEN t.transaction_type IN ('refund', 'chargeback') THEN -1 ELSE 1 END)
+              * (t.gross_amount_usd - t.platform_fee_usd)) AS net
+        FROM transactions t JOIN skus s USING (sku_id)
+        WHERE s.sku_category IN ('cosmetic', 'currency_pack')
+          AND (t.transaction_at AT TIME ZONE 'America/New_York') AT TIME ZONE 'UTC' < TIMESTAMP '2026-08-01'
+        GROUP BY 1 HAVING SUM((CASE WHEN t.transaction_type IN ('refund', 'chargeback') THEN -1 ELSE 1 END)
+              * (t.gross_amount_usd - t.platform_fee_usd)) > 0
+      ), r AS (
+        SELECT player_id, net, ROW_NUMBER() OVER (ORDER BY net DESC, player_id) AS rnk,
+               COUNT(*) OVER () AS n, SUM(net) OVER () AS total
+        FROM p
+      )
+      SELECT player_id, net, rnk, n, total,
+             SUM(net) OVER (ORDER BY rnk) / total AS cumulative_share
+      FROM r ORDER BY rnk
+  concentration:
+    sql: |
+      SELECT COUNT(*) AS payers,
+             SUM(net) FILTER (WHERE rnk <= CEIL(n * 0.1)) / SUM(net) AS top_10_share,
+             SUM(net) FILTER (WHERE rnk <= CEIL(n * 0.2)) / SUM(net) AS top_20_share
+      FROM {{ queries.payers }}
+    formats:
+      top_10_share: percent
+      top_20_share: percent
+  curve:
+    sql: |
+      SELECT rnk AS payer_rank, cumulative_share FROM {{ queries.payers }} ORDER BY rnk
+    formats:
+      cumulative_share: percent_whole
+charts:
+  stream_bar:
+    title: Net Revenue by Stream and Month
+    query: by_stream
+    type: bar
+    x: month
+    y: net_revenue
+    color: stream
+  top10:
+    query: concentration
+    type: kpi
+    value: top_10_share
+    label: IAP revenue from top 10% of payers
+  top20:
+    query: concentration
+    type: kpi
+    value: top_20_share
+    label: IAP revenue from top 20% of payers
+  payer_count:
+    query: concentration
+    type: kpi
+    value: payers
+    label: IAP payers
+  curve_line:
+    title: Cumulative Share of IAP Revenue
+    subtitle: Payers ranked from highest to lowest net spend
+    query: curve
+    type: line
+    x_label: Payer rank
+rows:
+  - stream_bar
+  - cols:
+      - top10
+      - top20
+      - payer_count
+  - curve_line

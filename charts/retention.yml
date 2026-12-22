@@ -1,0 +1,49 @@
+title: Retention by Acquisition Channel
+text: A player is retained at 30 (or 90) days if they have any session that many days or more after registering. Only players registered long enough before the 5 August 2026 extract are counted. Groups are small, so read differences as directional.
+notes: Reads players and play_sessions.
+queries:
+  cohort:
+    sql: |
+      WITH p AS (
+        SELECT player_id, registered_at,
+               REPLACE(LOWER(TRIM(acquisition_channel)), ' ', '_') AS channel
+        FROM players
+      ), a AS (
+        SELECT p.player_id, p.channel, p.registered_at,
+               MAX(date_diff('day', p.registered_at, s.session_start_at)) AS last_day
+        FROM p LEFT JOIN play_sessions s USING (player_id)
+        GROUP BY 1, 2, 3
+      )
+      SELECT REPLACE(channel, '_', ' ') AS channel,
+        COUNT(*) FILTER (WHERE registered_at < TIMESTAMP '2026-07-06') AS players_30,
+        AVG(CASE WHEN COALESCE(last_day, 0) >= 30 THEN 1.0 ELSE 0 END)
+          FILTER (WHERE registered_at < TIMESTAMP '2026-07-06') AS retained_30,
+        COUNT(*) FILTER (WHERE registered_at < TIMESTAMP '2026-05-07') AS players_90,
+        AVG(CASE WHEN COALESCE(last_day, 0) >= 90 THEN 1.0 ELSE 0 END)
+          FILTER (WHERE registered_at < TIMESTAMP '2026-05-07') AS retained_90
+      FROM a GROUP BY 1 ORDER BY retained_30 DESC
+    formats:
+      retained_30: percent_whole
+      retained_90: percent_whole
+charts:
+  d30:
+    title: Retained 30 Days or More
+    query: cohort
+    type: bar
+    x: channel
+    y: retained_30
+  d90:
+    title: Retained 90 Days or More
+    query: cohort
+    type: bar
+    x: channel
+    y: retained_90
+  detail:
+    title: Cohort Sizes
+    query: cohort
+    type: table
+rows:
+  - cols:
+      - d30
+      - d90
+  - detail
